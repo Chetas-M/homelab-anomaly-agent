@@ -24,12 +24,22 @@ export const formatNumber = (val: number | null | undefined): string => {
   return val.toFixed(2);
 };
 
-export const formatTime = (ts: string | null): string => {
+export const formatTime = (ts: string | number | Date | null | undefined): string => {
   if (!ts) return 'Never';
-  return format(parseISO(ts), 'HH:mm:ss');
+  try {
+    const date = typeof ts === 'number' || ts instanceof Date ? new Date(ts) : parseISO(String(ts));
+    return isNaN(date.getTime()) ? 'Invalid Date' : format(date, 'HH:mm:ss');
+  } catch {
+    return 'Invalid Date';
+  }
 };
 
-export const formatDateTime = (ts: string | null): string => {
+export const formatDateTime = (ts: string | number | Date | null | undefined): string => {
   if (!ts) return 'Never';
-  return format(parseISO(ts), 'yyyy-MM-dd HH:mm:ss');
+  try {
+    const date = typeof ts === 'number' || ts instanceof Date ? new Date(ts) : parseISO(String(ts));
+    return isNaN(date.getTime()) ? 'Invalid Date' : format(date, 'yyyy-MM-dd HH:mm:ss');
+  } catch {
+    return 'Invalid Date';
+  }
 };

@@ -30,6 +30,7 @@ MODEL_DIR = os.environ.get("MODEL_DIR", "models")
 CANDIDATE_MODEL_DIR = os.environ.get("CANDIDATE_MODEL_DIR", os.path.join(MODEL_DIR, "candidates"))
 INFERENCE_POLL_INTERVAL = int(os.environ.get("INFERENCE_POLL_INTERVAL", "30"))
 INFERENCE_BATCH_SIZE = int(os.environ.get("INFERENCE_BATCH_SIZE", "1000"))
+SCORE_MARGIN_OF_ERROR = float(os.environ.get("SCORE_MARGIN_OF_ERROR", "0.05"))
 
 def setup_database():
     engine = create_engine(DATABASE_URL)
@@ -261,7 +262,7 @@ def process_node(engine, node_id, model, config, meta, cand_model=None, cand_con
                         st = "WARMUP"
                     else:
                         sc = float(c_scores[i])
-                        an = bool(c_preds[i] == -1)
+                        an = bool(c_preds[i] == -1 and sc > SCORE_MARGIN_OF_ERROR)
                         st = "SCORED"
                     
                     shadow_values_to_insert.append({
@@ -289,7 +290,7 @@ def process_node(engine, node_id, model, config, meta, cand_model=None, cand_con
                 warmup_count += 1
             else:
                 score_val = float(scores[i])
-                is_anom_val = bool(preds[i] == -1)
+                is_anom_val = bool(preds[i] == -1 and score_val > SCORE_MARGIN_OF_ERROR)
                 if is_anom_val:
                     anomalies_detected += 1
                 

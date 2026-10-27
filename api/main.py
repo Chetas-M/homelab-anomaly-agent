@@ -149,6 +149,7 @@ def get_nodes(db: Session = Depends(get_db)):
                 alert_status=alert_state["alert_status"],
                 sustained_anomaly=alert_state["sustained_anomaly"],
                 streak_count=alert_state["streak_count"],
+                score_margin=alert_state.get("score_margin", 0.05),
             ))
         return nodes
     except SQLAlchemyError as e:
@@ -206,6 +207,7 @@ def get_node(node_id: str, db: Session = Depends(get_db)):
             alert_status=alert_state["alert_status"],
             sustained_anomaly=alert_state["sustained_anomaly"],
             streak_count=alert_state["streak_count"],
+            score_margin=alert_state.get("score_margin", 0.05),
         )
     except HTTPException:
         raise
@@ -450,13 +452,14 @@ def get_simulation_metrics():
 def get_node_alert(
     node_id: str,
     threshold: int = Query(default=3, ge=1, le=20),
+    score_margin: float = Query(default=0.05, ge=0.0, le=1.0),
     db: Session = Depends(get_db)
 ):
     try:
         node_exists = db.execute(select(models.NodeMetric.id).where(models.NodeMetric.node_id == node_id).limit(1)).scalar_one_or_none()
         if node_exists is None:
             raise HTTPException(status_code=404, detail="Node not found")
-        return evaluate_node_alert_state(db, node_id, threshold=threshold)
+        return evaluate_node_alert_state(db, node_id, threshold=threshold, score_margin=score_margin)
     except HTTPException:
         raise
     except SQLAlchemyError as e:

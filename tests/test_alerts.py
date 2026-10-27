@@ -73,6 +73,53 @@ def test_streak_reset_on_normal():
     assert r["streak_count"] == 0
     assert r["sustained_anomaly"] is False
 
+def test_streak_reset_when_score_drops_below_threshold():
+    now = datetime.now(timezone.utc)
+    # When score drops below threshold (<= score_margin), streak MUST reset to 0 even if is_anomalous was true
+    scores = [
+        MockScore(now, -0.02, True),
+        MockScore(now - timedelta(seconds=30), 0.15, True),
+        MockScore(now - timedelta(seconds=60), 0.12, True),
+        MockScore(now - timedelta(seconds=90), 0.10, True)
+    ]
+    r = evaluate_streak_from_records(scores, threshold=3)
+    assert r["alert_status"] == "NORMAL"
+    assert r["streak_count"] == 0
+    assert r["sustained_anomaly"] is False
+    assert r["latest_is_anomalous"] is False
+
+def test_streak_margin_of_error():
+    now = datetime.now(timezone.utc)
+    # Score of 0.03 is slightly positive but within margin of error (<= 0.05)
+    # It must NOT trigger anomalous sample or start an anomaly streak
+    scores_marginal = [
+        MockScore(now, 0.03, True),
+        MockScore(now - timedelta(seconds=30), -0.10, False)
+    ]
+    r_marginal = evaluate_streak_from_records(scores_marginal, threshold=3, score_margin=0.05)
+    assert r_marginal["alert_status"] == "NORMAL"
+    assert r_marginal["streak_count"] == 0
+    assert r_marginal["sustained_anomaly"] is False
+    assert r_marginal["latest_is_anomalous"] is False
+    assert r_marginal["score_margin"] == 0.05
+
+    # Score of 0.12 clearly exceeds margin of error (0.05) -> ANOMALOUS SAMPLE
+    scores_elevated = [
+        MockScore(now, 0.12, True),
+        MockScore(now - timedelta(seconds=30), -0.10, False)
+    ]
+    r_elevated = evaluate_streak_from_records(scores_elevated, threshold=3, score_margin=0.05)
+    assert r_elevated["alert_status"] == "ANOMALOUS SAMPLE"
+    assert r_elevated["streak_count"] == 1
+    assert r_elevated["sustained_anomaly"] is False
+    assert r_elevated["latest_is_anomalous"] is True
+
+    # Custom margin of error (e.g. 0.15) absorbs scores up to 0.15
+    r_custom = evaluate_streak_from_records(scores_elevated, threshold=3, score_margin=0.15)
+    assert r_custom["alert_status"] == "NORMAL"
+    assert r_custom["streak_count"] == 0
+    assert r_custom["latest_is_anomalous"] is False
+
 def test_streak_interrupted_by_normal():
     now = datetime.now(timezone.utc)
     # 2 anomalies, then normal, then anomaly -> streak is only 2, not 3

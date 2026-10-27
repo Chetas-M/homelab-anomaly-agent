@@ -10,14 +10,27 @@ import { LoadingState, ErrorState, EmptyState } from '../components/States';
 import type { NodeOverview, MetricRecord, SimulationStatusResponse, SimulationMetricRecord } from '../types';
 import { Server, AlertTriangle, ShieldCheck, ShieldAlert, Play, Square, RefreshCw, Zap, ExternalLink } from 'lucide-react';
 
+const DEFAULT_SCORE_MARGIN = 0.05;
+
 const NodeCard: React.FC<{ node: NodeOverview }> = ({ node }) => {
   const { data: latest, loading, error } = usePolling<MetricRecord>(() => getLatestMetrics(node.node_id), 15000);
 
   // Derive model score and anomaly decision from either polled latest or node overview
+  const margin = node.score_margin ?? DEFAULT_SCORE_MARGIN;
   const score = latest?.score ?? node.latest_score;
-  const isAnomalous = latest?.is_anomalous ?? node.latest_is_anomalous;
-  const isSustained = node.sustained_anomaly === true || node.alert_status === 'SUSTAINED ANOMALY';
-  const streakCount = node.streak_count ?? (isAnomalous ? 1 : 0);
+  const isScoreNominal = score !== null && score !== undefined && score <= margin;
+  
+  const rawIsAnomalous = latest?.is_anomalous !== undefined && latest?.is_anomalous !== null
+    ? latest.is_anomalous
+    : node.latest_is_anomalous;
+
+  // A sample is anomalous only if it is explicitly flagged and score exceeds nominal threshold with margin of error
+  const isAnomalous = !isScoreNominal && (rawIsAnomalous === true);
+  
+  // Sustained alert requires the latest sample to be actively anomalous!
+  // If the score dropped below threshold (with margin of error) or sample is normal, sustained alert is cleared and streak resets to 0.
+  const isSustained = isAnomalous && (node.sustained_anomaly === true || node.alert_status === 'SUSTAINED ANOMALY');
+  const streakCount = isAnomalous ? (node.streak_count ?? 1) : 0;
   const telemetryTs = latest?.ts || node.last_seen;
 
   return (
@@ -132,7 +145,9 @@ const NodeCard: React.FC<{ node: NodeOverview }> = ({ node }) => {
         
         <div className="text-xs text-secondary mb-3 mono flex justify-between items-center">
           <span>Sample: {formatDateTime(telemetryTs)}</span>
-          <span className="text-muted font-normal">thr: 0.00</span>
+          <span className="text-muted font-normal" title={`Decision threshold with margin of error buffer (+${margin.toFixed(2)})`}>
+            thr: +{margin.toFixed(2)}
+          </span>
         </div>
 
         {error ? (
@@ -298,7 +313,12 @@ export default function FleetOverview() {
 
   const onlineNodes = nodes.filter(n => n.online).length;
   const offlineNodes = nodes.length - onlineNodes;
-  const sustainedAlertNodes = nodes.filter(n => n.sustained_anomaly === true || n.alert_status === 'SUSTAINED ANOMALY');
+  const sustainedAlertNodes = nodes.filter(n => {
+    const margin = n.score_margin ?? DEFAULT_SCORE_MARGIN;
+    const isScoreNominal = n.latest_score !== null && n.latest_score !== undefined && n.latest_score <= margin;
+    const isAnom = !isScoreNominal && (n.latest_is_anomalous === true);
+    return isAnom && (n.sustained_anomaly === true || n.alert_status === 'SUSTAINED ANOMALY');
+  });
   const latestSimSample = simMetrics.length > 0 ? simMetrics[simMetrics.length - 1] : null;
 
   return (
@@ -390,14 +410,17 @@ export default function FleetOverview() {
                   <th style={{ width: '220px' }}>Latest Sample Time</th>
                   <th style={{ width: '190px' }}>Sample Classification</th>
                   <th style={{ width: '200px' }}>Sustained Alert State</th>
-                  <th>Inference Score (Thr: 0.00)</th>
+                  <th>Inference Score (Thr: +0.05)</th>
                   <th style={{ width: '100px', textAlign: 'right' }}>Action</th>
                 </tr>
               </thead>
               <tbody>
                 {nodes.map(node => {
-                  const isSustained = node.sustained_anomaly === true || node.alert_status === 'SUSTAINED ANOMALY';
-                  const streak = node.streak_count ?? (node.latest_is_anomalous ? 1 : 0);
+                  const margin = node.score_margin ?? DEFAULT_SCORE_MARGIN;
+                  const isScoreNominal = node.latest_score !== null && node.latest_score !== undefined && node.latest_score <= margin;
+                  const isAnomalous = !isScoreNominal && (node.latest_is_anomalous === true);
+                  const isSustained = isAnomalous && (node.sustained_anomaly === true || node.alert_status === 'SUSTAINED ANOMALY');
+                  const streak = isAnomalous ? (node.streak_count ?? 1) : 0;
                   return (
                     <tr key={node.node_id}>
                       <td className="font-semibold">
@@ -424,11 +447,11 @@ export default function FleetOverview() {
                         {formatDateTime(node.last_seen)}
                       </td>
                       <td>
-                        {node.latest_is_anomalous === true ? (
+                        {isAnomalous ? (
                           <span className="badge badge-warning">
                             <AlertTriangle size={12} /> ANOMALOUS SAMPLE
                           </span>
-                        ) : node.latest_is_anomalous === false ? (
+                        ) : isScoreNominal || node.latest_is_anomalous === false ? (
                           <span className="badge badge-success">
                             <ShieldCheck size={12} /> NORMAL
                           </span>
@@ -443,7 +466,7 @@ export default function FleetOverview() {
                           <span className="badge badge-error">
                             <ShieldAlert size={12} /> SUSTAINED ({streak}/3)
                           </span>
-                        ) : node.latest_is_anomalous === true ? (
+                        ) : isAnomalous ? (
                           <span className="badge badge-warning">
                             ACCUMULATING ({streak}/3)
                           </span>

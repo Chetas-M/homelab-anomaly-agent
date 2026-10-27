@@ -15,6 +15,7 @@ export interface NodeOverview {
   alert_status?: string | null;
   sustained_anomaly?: boolean | null;
   streak_count?: number | null;
+  score_margin?: number | null;
 }
 
 export interface NodeAlertState {
@@ -23,6 +24,7 @@ export interface NodeAlertState {
   is_sustained_anomaly: boolean;
   streak_count: number;
   threshold: number;
+  score_margin?: number | null;
   latest_score: number | null;
   latest_is_anomalous: boolean | null;
   latest_ts: string | null;

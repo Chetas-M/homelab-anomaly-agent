@@ -17,9 +17,11 @@ export const getNode = async (nodeId: string): Promise<NodeOverview> => {
   return data;
 };
 
-export const getNodeAlert = async (nodeId: string, threshold: number = 3): Promise<import('../types').NodeAlertState> => {
+export const getNodeAlert = async (nodeId: string, threshold: number = 3, scoreMargin?: number): Promise<import('../types').NodeAlertState> => {
+  const params: Record<string, any> = { threshold };
+  if (scoreMargin !== undefined) params.score_margin = scoreMargin;
   const { data } = await api.get<import('../types').NodeAlertState>(`/api/nodes/${nodeId}/alert`, {
-    params: { threshold }
+    params
   });
   return data;
 };

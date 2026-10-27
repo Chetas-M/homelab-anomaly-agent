@@ -17,6 +17,7 @@ def test_dataset_boundaries_and_temporal_leakage():
     assert train_feats['ts'].max() < test_feats['ts'].min()
 
 def test_known_anomalies_synthetic():
+    np.random.seed(42)
     fm, ffc, cm, cfc = load_models_and_configs()
 
     # 1. Normal baseline

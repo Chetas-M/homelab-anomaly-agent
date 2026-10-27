@@ -176,7 +176,11 @@ export default function NodeDetail() {
   const [lastRefreshed, setLastRefreshed] = useState<Date>(new Date());
   const [attributions, setAttributions] = useState<MetricAttributionRecord[]>([]);
 
-  const { data: node, loading: nodeLoading, error: nodeError } = useApi(() => getNode(nodeId!), [nodeId]);
+  const { data: node, loading: nodeLoading, error: nodeError, refetch: refetchNode } = usePolling<import('../types').NodeOverview>(
+    () => getNode(nodeId!),
+    15000,
+    true
+  );
   
   const { data: latest, refetch: refetchLatest } = usePolling<MetricRecord>(
     () => getLatestMetrics(nodeId!),
@@ -248,7 +252,7 @@ export default function NodeDetail() {
   }, [nodeId, node?.online, refetchHistory]);
 
   const handleManualRefresh = async () => {
-    await Promise.all([refetchLatest(), refetchHistory(), refetchShadow()]);
+    await Promise.all([refetchNode(), refetchLatest(), refetchHistory(), refetchShadow()]);
     if (nodeId) {
       const resp = await getNodeAttributions(nodeId);
       if (resp?.attributions) setAttributions(resp.attributions);
@@ -268,10 +272,21 @@ export default function NodeDetail() {
   if (nodeError) return <ErrorState error={nodeError} />;
   if (!node) return <EmptyState message="Node not found." />;
 
-  const isAnomalous = latest?.is_anomalous ?? node.latest_is_anomalous;
+  const margin = node.score_margin ?? 0.05;
   const scoreVal = latest?.score ?? node.latest_score;
-  const isSustained = node.sustained_anomaly === true || node.alert_status === 'SUSTAINED ANOMALY';
-  const streakCount = node.streak_count ?? (isAnomalous ? 1 : 0);
+  const isScoreNominal = scoreVal !== null && scoreVal !== undefined && scoreVal <= margin;
+
+  const rawIsAnomalous = latest?.is_anomalous !== undefined && latest?.is_anomalous !== null
+    ? latest.is_anomalous
+    : node.latest_is_anomalous;
+
+  // Crucial: If score <= margin of error or latest sample is normal, sample cannot be anomalous
+  const isAnomalous = !isScoreNominal && (rawIsAnomalous === true);
+
+  // Sustained anomaly requires the current sample to be actively anomalous!
+  // Once the load reduces and score drops below threshold, streak is reset to 0 and sustained alert is cleared.
+  const isSustained = isAnomalous && (node.sustained_anomaly === true || node.alert_status === 'SUSTAINED ANOMALY');
+  const streakCount = isAnomalous ? (node.streak_count ?? 1) : 0;
 
   // Group attributions
   const elevatedMetrics = attributions.filter(a => a.status === 'ELEVATED');

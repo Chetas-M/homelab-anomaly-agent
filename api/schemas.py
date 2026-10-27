@@ -49,6 +49,7 @@ class NodeOverview(BaseModel):
     alert_status: Optional[str] = None
     sustained_anomaly: Optional[bool] = None
     streak_count: Optional[int] = None
+    score_margin: Optional[float] = 0.05
 
 class NodeAlertState(BaseModel):
     node_id: str
@@ -56,6 +57,7 @@ class NodeAlertState(BaseModel):
     sustained_anomaly: bool
     streak_count: int
     threshold: int
+    score_margin: Optional[float] = 0.05
     latest_score: Optional[float] = None
     latest_is_anomalous: Optional[bool] = None
     latest_ts: Optional[datetime] = None
