@@ -264,7 +264,7 @@ def test_production_alert_isolation(test_engine):
 
 def test_shadow_summary_and_scores_api(client, test_engine):
     """Verify the shadow summary API returns proper distributions, rates, and distinctions."""
-    base_ts = populate_test_telemetry(test_engine, count=10, base_ts=datetime(2026, 10, 11, 12, 0, tzinfo=timezone.utc))
+    base_ts = populate_test_telemetry(test_engine, count=15, base_ts=datetime(2026, 10, 11, 12, 0, tzinfo=timezone.utc))
     
     prod_models, prod_configs, prod_metadata = load_models()
     cand_models, cand_configs, cand_metadata = load_candidate_models()
