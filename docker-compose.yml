@@ -1,22 +1,26 @@
+name: homelab-anomaly-agent
+
 services:
   anomaly-postgres:
     image: postgres:16-alpine
     container_name: anomaly-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: homelab_anomaly
-      POSTGRES_USER: anomaly_agent
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-homelab_anomaly}
+      POSTGRES_USER: ${POSTGRES_USER:-anomaly_agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
     volumes:
       - anomaly_postgres_data:/var/lib/postgresql/data
     networks:
       - anomaly-net
+    mem_limit: 512m
+    cpus: 1.0
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U anomaly_agent -d homelab_anomaly"]
-      interval: 5s
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-anomaly_agent} -d $${POSTGRES_DB:-homelab_anomaly}"]
+      interval: 10s
       timeout: 5s
       retries: 10
-    # Note: Port 5432 is NOT published to the host as per requirements
+    # Note: Port 5432 is strictly internal to anomaly-net and NEVER published to the host.
 
   anomaly-api:
     build:
@@ -25,14 +29,33 @@ services:
     container_name: anomaly-api
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql://anomaly_agent:${POSTGRES_PASSWORD}@anomaly-postgres:5432/homelab_anomaly
+      DATABASE_URL: postgresql://${POSTGRES_USER:-anomaly_agent}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@anomaly-postgres:5432/${POSTGRES_DB:-homelab_anomaly}
+      AUTO_CREATE_TABLES: "false"
+      REQUIRE_INGEST_AUTH: ${REQUIRE_INGEST_AUTH:-true}
+      INGEST_API_TOKEN: ${INGEST_API_TOKEN:-}
+      INGEST_NODE_TOKENS: ${INGEST_NODE_TOKENS:-}
+      REQUIRE_ADMIN_AUTH: ${REQUIRE_ADMIN_AUTH:-true}
+      SIMULATION_ADMIN_TOKEN: ${SIMULATION_ADMIN_TOKEN:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://observe.chetas.me,http://localhost:5173,http://127.0.0.1:8085}
+      SCORE_MARGIN_OF_ERROR: ${SCORE_MARGIN_OF_ERROR:-0.05}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1800}
     ports:
-      - "8002:8001"
+      - "${API_BIND_ADDR:-127.0.0.1}:8002:8001"
     depends_on:
       anomaly-postgres:
         condition: service_healthy
     networks:
       - anomaly-net
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health').read()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
 
   anomaly-worker:
     build:
@@ -41,20 +64,51 @@ services:
     container_name: anomaly-worker
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql://anomaly_agent:${POSTGRES_PASSWORD}@anomaly-postgres:5432/homelab_anomaly
+      DATABASE_URL: postgresql://${POSTGRES_USER:-anomaly_agent}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@anomaly-postgres:5432/${POSTGRES_DB:-homelab_anomaly}
+      AUTO_CREATE_TABLES: "false"
       MODEL_DIR: models
-      INFERENCE_POLL_INTERVAL: 30
-      INFERENCE_BATCH_SIZE: 1000
+      INFERENCE_POLL_INTERVAL: ${INFERENCE_POLL_INTERVAL:-30}
+      INFERENCE_BATCH_SIZE: ${INFERENCE_BATCH_SIZE:-1000}
+      SCORE_MARGIN_OF_ERROR: ${SCORE_MARGIN_OF_ERROR:-0.05}
+      DB_POOL_SIZE: ${WORKER_DB_POOL_SIZE:-3}
+      DB_MAX_OVERFLOW: ${WORKER_DB_MAX_OVERFLOW:-5}
     depends_on:
       anomaly-postgres:
         condition: service_healthy
+    networks:
+      - anomaly-net
+    mem_limit: 768m
+    cpus: 1.0
     healthcheck:
       test: ["CMD-SHELL", "test $$(expr $$(date +%s) - $$(stat -c %Y /tmp/worker_health 2>/dev/null || echo 0)) -lt 60"]
       interval: 30s
       timeout: 10s
+      start_period: 30s
       retries: 3
+
+  anomaly-cockpit:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ""
+    container_name: anomaly-cockpit
+    restart: unless-stopped
+    ports:
+      - "${COCKPIT_BIND_ADDR:-127.0.0.1}:8085:80"
+    depends_on:
+      anomaly-api:
+        condition: service_healthy
     networks:
       - anomaly-net
+    mem_limit: 128m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/nginx-health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
 
 volumes:
   anomaly_postgres_data:

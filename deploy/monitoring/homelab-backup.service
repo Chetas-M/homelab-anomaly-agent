@@ -1,0 +1,15 @@
+[Unit]
+Description=Home Lab Intelligence Daily PostgreSQL Backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=POSTGRES_CONTAINER=anomaly-postgres
+Environment=PGUSER=anomaly_agent
+Environment=PGDATABASE=homelab_anomaly
+Environment=BACKUP_DIR=/mnt/homecloud/backups/anomaly
+Environment=LOG_FILE=/var/log/homelab-backup.log
+ExecStart=/bin/bash /home/chetas/homelab-anomaly-agent/deploy/scripts/backup_postgres.sh
+StandardOutput=journal
+StandardError=journal

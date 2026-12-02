@@ -1,8 +1,11 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link } from 'react-router-dom';
 import { Activity } from 'lucide-react';
-import FleetOverview from './pages/FleetOverview';
-import NodeDetail from './pages/NodeDetail';
-import DataQuality from './pages/DataQuality';
+import { LoadingState } from './components/States';
+
+const FleetOverview = lazy(() => import('./pages/FleetOverview'));
+const NodeDetail = lazy(() => import('./pages/NodeDetail'));
+const DataQuality = lazy(() => import('./pages/DataQuality'));
 
 function App() {
   return (
@@ -19,13 +22,15 @@ function App() {
             v1.75
           </div>
         </header>
-        
+
         <main>
-          <Routes>
-            <Route path="/" element={<FleetOverview />} />
-            <Route path="/node/:nodeId" element={<NodeDetail />} />
-            <Route path="/node/:nodeId/quality" element={<DataQuality />} />
-          </Routes>
+          <Suspense fallback={<LoadingState message="Loading view..." />}>
+            <Routes>
+              <Route path="/" element={<FleetOverview />} />
+              <Route path="/node/:nodeId" element={<NodeDetail />} />
+              <Route path="/node/:nodeId/quality" element={<DataQuality />} />
+            </Routes>
+          </Suspense>
         </main>
       </div>
     </Router>

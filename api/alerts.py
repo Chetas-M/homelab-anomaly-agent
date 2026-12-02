@@ -141,22 +141,24 @@ def evaluate_node_alert_state(
     threshold: int = DEFAULT_SUSTAINED_THRESHOLD,
     max_gap_seconds: int = DEFAULT_MAX_GAP_SECONDS,
     stale_seconds: int = DEFAULT_STALE_SECONDS,
-    score_margin: float = DEFAULT_SCORE_MARGIN
+    score_margin: float = DEFAULT_SCORE_MARGIN,
+    latest_metric_ts: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """
     Evaluates sustained anomaly alert state for a given node directly from PostgreSQL.
     Recovers state deterministically across worker and API restarts.
     """
-    # 1. Check node liveness from latest metric
-    latest_metric = db.execute(
-        select(models.NodeMetric.ts)
-        .where(models.NodeMetric.node_id == node_id)
-        .order_by(desc(models.NodeMetric.ts))
-        .limit(1)
-    ).scalar_one_or_none()
+    # 1. Check node liveness from latest metric (reuse pre-fetched ts if provided)
+    latest_metric = latest_metric_ts
+    if latest_metric is None:
+        latest_metric = db.execute(
+            select(models.NodeMetric.ts)
+            .where(models.NodeMetric.node_id == node_id)
+            .order_by(desc(models.NodeMetric.ts))
+            .limit(1)
+        ).scalar_one_or_none()
 
     now = datetime.now(timezone.utc)
-    is_stale = False
     if latest_metric:
         metric_ts = latest_metric.replace(tzinfo=timezone.utc) if latest_metric.tzinfo is None else latest_metric
         is_stale = (now - metric_ts).total_seconds() > stale_seconds
@@ -180,4 +182,6 @@ def evaluate_node_alert_state(
     )
     result["node_id"] = node_id
     result["latest_ts"] = recent_scores[0].ts.isoformat() if recent_scores else None
+    result["raw_latest_score"] = recent_scores[0].score if recent_scores else None
+    result["raw_latest_is_anomalous"] = recent_scores[0].is_anomalous if recent_scores else None
     return result

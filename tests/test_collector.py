@@ -255,3 +255,108 @@ def test_collector_counter_reset(mock_psutil):
     assert metrics["net_out_bps"] is None
     assert metrics["disk_read_bps"] is None
     assert metrics["disk_write_bps"] is None
+
+
+def test_collector_spool_recovery_and_chronological_replay(tmp_path):
+    """Spools failed deliveries to SQLite and replays in chronological order once API recovers."""
+    import requests
+    spool_db = tmp_path / "spool.db"
+    collector = Collector(spool_path=spool_db, ingest_token="node-secret-123")
+
+    samples = [
+        {"node_id": "beta", "ts": "2026-12-02T10:00:00+00:00", "cpu_pct": 10.0},
+        {"node_id": "beta", "ts": "2026-12-02T10:00:30+00:00", "cpu_pct": 20.0},
+        {"node_id": "beta", "ts": "2026-12-02T10:01:00+00:00", "cpu_pct": 30.0},
+    ]
+
+    # Simulate outage for first 2 samples
+    collector.collect_metrics = MagicMock(side_effect=samples)
+    collector.session.post = MagicMock(side_effect=requests.ConnectionError("Network unreachable"))
+
+    assert collector.process_once() is False
+    assert collector.process_once() is False
+    assert collector.buffer.count() == 2
+    assert collector.consecutive_failures == 2
+    assert collector.compute_backoff_seconds() >= 30.0
+
+    # Simulate restart by opening a new Collector against the same spool DB
+    collector.close()
+    restarted = Collector(spool_path=spool_db, ingest_token="node-secret-123")
+    assert restarted.buffer.count() == 2
+
+    sent_payloads = []
+    sent_headers = []
+    def mock_ok_post(url, json=None, headers=None, timeout=None):
+        sent_payloads.append(json)
+        sent_headers.append(headers)
+        resp = MagicMock()
+        resp.status_code = 201
+        return resp
+
+    restarted.session.post = MagicMock(side_effect=mock_ok_post)
+    restarted.collect_metrics = MagicMock(return_value=samples[2])
+
+    assert restarted.process_once() is True
+    assert restarted.buffer.count() == 0
+    assert restarted.consecutive_failures == 0
+    assert [p["ts"] for p in sent_payloads] == [s["ts"] for s in samples]
+    assert all(h.get("X-Node-Token") == "node-secret-123" for h in sent_headers)
+    restarted.close()
+
+
+def test_collector_spool_idempotency_and_corruption_recovery(tmp_path):
+    """Deduplicates identical (node_id, ts) and purges corrupted JSON rows without halting drain."""
+    import sqlite3
+    from collector.buffer import TelemetrySpoolBuffer
+
+    spool_db = tmp_path / "spool_corrupt.db"
+    buf = TelemetrySpoolBuffer(spool_db)
+    p1 = {"node_id": "gamma", "ts": "2026-12-02T11:00:00+00:00", "cpu_pct": 25.0}
+    buf.enqueue(p1)
+    buf.enqueue(p1)  # Duplicate should be ignored
+    assert buf.count() == 1
+
+    # Inject a corrupted JSON row directly into SQLite
+    with sqlite3.connect(str(spool_db)) as conn:
+        conn.execute(
+            "INSERT INTO telemetry_spool (node_id, ts, payload_json, created_at) VALUES (?, ?, ?, ?)",
+            ("gamma", "2026-12-02T10:59:00+00:00", "{bad-json", 1.0),
+        )
+        conn.commit()
+
+    batch = buf.peek_batch(limit=10)
+    assert len(batch) == 1
+    assert batch[0][1]["ts"] == p1["ts"]
+    assert buf.count() == 1
+
+
+def test_collector_spool_corrupt_db_file_recovery(tmp_path):
+    """Recovers cleanly if the spool SQLite file on disk is corrupted."""
+    from collector.buffer import TelemetrySpoolBuffer
+
+    spool_db = tmp_path / "broken_spool.db"
+    spool_db.write_bytes(b"not a valid sqlite database file at all")
+
+    buf = TelemetrySpoolBuffer(spool_db)
+    assert buf.count() == 0
+    buf.enqueue({"node_id": "alpha", "ts": "2026-12-02T12:00:00+00:00", "cpu_pct": 5.0})
+    assert buf.count() == 1
+
+
+def test_collector_spool_bounded_size_eviction(tmp_path):
+    """Evicts oldest samples when spool exceeds configured max_bytes."""
+    from collector.buffer import TelemetrySpoolBuffer
+
+    spool_db = tmp_path / "bounded_spool.db"
+    buf = TelemetrySpoolBuffer(spool_db, max_bytes=64 * 1024)
+
+    padding = "x" * 2048
+    for i in range(60):
+        buf.enqueue({
+            "node_id": "beta",
+            "ts": f"2026-12-02T12:{i:02d}:00+00:00",
+            "note": padding,
+        })
+
+    # Oldest records must have been evicted to stay near/within bounded limit
+    assert buf.count() < 60

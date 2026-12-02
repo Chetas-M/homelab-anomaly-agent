@@ -16,11 +16,42 @@ def override_get_db():
 app.dependency_overrides[get_db] = override_get_db
 client = TestClient(app)
 
+ADMIN_TOKEN = "test-admin-secret"
+ADMIN_HEADERS = {"X-Admin-Token": ADMIN_TOKEN}
+
 @pytest.fixture(autouse=True)
-def setup_db():
+def setup_db(monkeypatch):
+    monkeypatch.setenv("SIMULATION_ADMIN_TOKEN", ADMIN_TOKEN)
+    monkeypatch.setenv("REQUIRE_ADMIN_AUTH", "true")
     Base.metadata.create_all(bind=engine)
     yield
     Base.metadata.drop_all(bind=engine)
+
+def test_simulation_requires_admin_auth(monkeypatch):
+    # Missing token -> 401
+    resp = client.post("/api/simulation/start", json={"scenario": "cpu_spike", "duration_seconds": 60})
+    assert resp.status_code == 401
+
+    stop_resp = client.post("/api/simulation/stop")
+    assert stop_resp.status_code == 401
+
+    # Invalid token -> 403
+    bad_resp = client.post(
+        "/api/simulation/start",
+        json={"scenario": "cpu_spike", "duration_seconds": 60},
+        headers={"X-Admin-Token": "wrong-token"},
+    )
+    assert bad_resp.status_code == 403
+
+    # Unconfigured token -> 503 fail closed
+    monkeypatch.delenv("SIMULATION_ADMIN_TOKEN", raising=False)
+    monkeypatch.delenv("ADMIN_API_TOKEN", raising=False)
+    unconf_resp = client.post(
+        "/api/simulation/start",
+        json={"scenario": "cpu_spike", "duration_seconds": 60},
+        headers=ADMIN_HEADERS,
+    )
+    assert unconf_resp.status_code == 503
 
 def test_simulation_lifecycle():
     # 1. Check initial status
@@ -32,10 +63,11 @@ def test_simulation_lifecycle():
     assert len(data["available_scenarios"]) >= 3
 
     # 2. Start simulation with cpu_spike
-    start_resp = client.post("/api/simulation/start", json={
-        "scenario": "cpu_spike",
-        "duration_seconds": 60
-    })
+    start_resp = client.post(
+        "/api/simulation/start",
+        json={"scenario": "cpu_spike", "duration_seconds": 60},
+        headers=ADMIN_HEADERS,
+    )
     assert start_resp.status_code == 200
     start_data = start_resp.json()
     assert start_data["is_active"] is True
@@ -62,25 +94,27 @@ def test_simulation_lifecycle():
     assert "attributions" in latest
 
     # 4. Stop simulation
-    stop_resp = client.post("/api/simulation/stop")
+    stop_resp = client.post("/api/simulation/stop", headers=ADMIN_HEADERS)
     assert stop_resp.status_code == 200
     stop_data = stop_resp.json()
     assert stop_data["is_active"] is False
 
 def test_simulation_invalid_scenario():
-    resp = client.post("/api/simulation/start", json={
-        "scenario": "nonexistent_scenario_xyz",
-        "duration_seconds": 60
-    })
+    resp = client.post(
+        "/api/simulation/start",
+        json={"scenario": "nonexistent_scenario_xyz", "duration_seconds": 60},
+        headers=ADMIN_HEADERS,
+    )
     assert resp.status_code == 400
     assert "Unknown scenario" in resp.json()["detail"]
 
 def test_simulation_duration_bounds():
     # Too large duration should be bounded to 300
-    resp = client.post("/api/simulation/start", json={
-        "scenario": "network_spike",
-        "duration_seconds": 99999
-    })
+    resp = client.post(
+        "/api/simulation/start",
+        json={"scenario": "network_spike", "duration_seconds": 99999},
+        headers=ADMIN_HEADERS,
+    )
     assert resp.status_code == 200
     assert resp.json()["duration_seconds"] == 300
     simulation_manager.stop()

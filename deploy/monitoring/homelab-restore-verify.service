@@ -1,0 +1,14 @@
+[Unit]
+Description=Home Lab Intelligence Weekly PostgreSQL Restore Verification
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=POSTGRES_CONTAINER=anomaly-postgres
+Environment=PGUSER=anomaly_agent
+Environment=BACKUP_DIR=/mnt/homecloud/backups/anomaly
+Environment=LOG_FILE=/var/log/homelab-backup.log
+ExecStart=/bin/bash /home/chetas/homelab-anomaly-agent/deploy/scripts/backup_postgres.sh --test-restore
+StandardOutput=journal
+StandardError=journal

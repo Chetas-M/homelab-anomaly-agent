@@ -20,16 +20,16 @@ export interface NodeOverview {
 
 export interface NodeAlertState {
   node_id: string;
-  status: string;
-  is_sustained_anomaly: boolean;
+  alert_status: string;
+  sustained_anomaly: boolean;
   streak_count: number;
   threshold: number;
   score_margin?: number | null;
   latest_score: number | null;
   latest_is_anomalous: boolean | null;
   latest_ts: string | null;
+  is_stale: boolean;
   message: string;
-  last_evaluated_at: string;
 }
 
 export interface MetricRecord {
@@ -130,18 +130,18 @@ export interface SimulationStatusResponse {
 export interface SimulationMetricRecord {
   ts: string;
   node_id: string;
-  cpu_pct: number;
-  mem_pct: number;
-  swap_pct: number;
-  disk_read_bps: number;
-  disk_write_bps: number;
-  disk_used_pct: number;
-  net_in_bps: number;
-  net_out_bps: number;
-  load1: number;
-  load5: number;
-  load15: number;
-  temp_c: number;
+  cpu_pct: number | null;
+  mem_pct: number | null;
+  swap_pct: number | null;
+  disk_read_bps: number | null;
+  disk_write_bps: number | null;
+  disk_used_pct: number | null;
+  net_in_bps: number | null;
+  net_out_bps: number | null;
+  load1: number | null;
+  load5: number | null;
+  load15: number | null;
+  temp_c: number | null;
   gpu_util_pct: number | null;
   gpu_vram_pct: number | null;
   score: number | null;

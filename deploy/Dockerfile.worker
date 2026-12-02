@@ -8,14 +8,29 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
+RUN addgroup --system worker && adduser --system --ingroup worker workeruser
+
 COPY requirements.txt .
 
 # Install dependencies needed for inference
-RUN pip install --no-cache-dir pandas==2.2.1 scikit-learn==1.8.0 numpy==1.26.4 joblib==1.3.2 SQLAlchemy==2.0.29 psycopg2-binary==2.9.9 python-dotenv==1.0.1
+RUN pip install --no-cache-dir \
+    pandas==2.2.1 \
+    scikit-learn==1.8.0 \
+    numpy==1.26.4 \
+    joblib==1.3.2 \
+    SQLAlchemy==2.0.29 \
+    psycopg2-binary==2.9.9 \
+    python-dotenv==1.0.1
 
 COPY ./api /app/api
 COPY ./analysis /app/analysis
 COPY ./scripts /app/scripts
 COPY ./models /app/models
+
+RUN chown -R workeruser:worker /app
+USER workeruser
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+  CMD test $(expr $(date +%s) - $(stat -c %Y /tmp/worker_health 2>/dev/null || echo 0)) -lt 60
 
 CMD ["python", "scripts/live_inference.py"]

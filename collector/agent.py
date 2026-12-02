@@ -1,13 +1,17 @@
 import os
 import time
+import signal
 import logging
 import platform
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Dict, Optional
 
 from dotenv import load_dotenv
 import psutil
 import requests
+
+from collector.buffer import DEFAULT_MAX_SPOOL_BYTES, TelemetrySpoolBuffer
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -19,8 +23,13 @@ load_dotenv(dotenv_path=ENV_PATH, override=False)
 
 NODE_ID = os.getenv("NODE_ID", "default-node")
 INGEST_URL = os.getenv("INGEST_URL", "http://localhost:8002/ingest")
+INGEST_TOKEN = (os.getenv("INGEST_TOKEN") or os.getenv("NODE_TOKEN") or "").strip()
 COLLECT_INTERVAL = int(os.getenv("COLLECT_INTERVAL", "30"))
 HAS_GPU = os.getenv("HAS_GPU", "false").lower() == "true"
+SPOOL_DB_PATH = os.getenv("SPOOL_DB_PATH", str(PROJECT_ROOT / "data" / "collector_spool.db"))
+SPOOL_MAX_BYTES = int(os.getenv("SPOOL_MAX_BYTES", str(DEFAULT_MAX_SPOOL_BYTES)))
+SPOOL_DRAIN_BATCH_SIZE = max(1, int(os.getenv("SPOOL_DRAIN_BATCH_SIZE", "50")))
+SPOOL_MAX_BACKOFF_SECONDS = max(COLLECT_INTERVAL, int(os.getenv("SPOOL_MAX_BACKOFF_SECONDS", "300")))
 
 pynvml = None
 if HAS_GPU:
@@ -38,11 +47,22 @@ else:
     GPU_AVAILABLE = False
 
 class Collector:
-    def __init__(self):
+    def __init__(
+        self,
+        spool_path: Optional[str | Path] = None,
+        max_spool_bytes: Optional[int] = None,
+        ingest_token: Optional[str] = None,
+    ):
         self.last_net_io = psutil.net_io_counters()
         self.last_disk_io = psutil.disk_io_counters()
         self.last_time = time.monotonic()
         self.session = requests.Session()
+        self.ingest_token = INGEST_TOKEN if ingest_token is None else ingest_token
+        self.spool_path = Path(spool_path) if spool_path is not None else Path(SPOOL_DB_PATH)
+        self.max_spool_bytes = SPOOL_MAX_BYTES if max_spool_bytes is None else max_spool_bytes
+        self._buffer: Optional[TelemetrySpoolBuffer] = None
+        self.consecutive_failures = 0
+        self._shutdown = False
         
         # Prime the CPU percentage calculation
         psutil.cpu_percent(interval=None)
@@ -55,6 +75,12 @@ class Collector:
             except Exception as e:
                 logger.warning(f"Failed to acquire GPU handle at index 0: {e}")
                 self.gpu_handle = None
+
+    @property
+    def buffer(self) -> TelemetrySpoolBuffer:
+        if self._buffer is None:
+            self._buffer = TelemetrySpoolBuffer(self.spool_path, max_bytes=self.max_spool_bytes)
+        return self._buffer
 
     def collect_metrics(self):
         now_time = time.monotonic()
@@ -158,26 +184,127 @@ class Collector:
             "gpu_vram_pct": gpu_vram_pct
         }
 
+    def _build_headers(self) -> Dict[str, str]:
+        headers: Dict[str, str] = {}
+        if self.ingest_token:
+            headers["X-Node-Token"] = self.ingest_token
+        return headers
+
+    def _send_payload(self, payload: Dict[str, Any]) -> str:
+        """
+        Send a single telemetry payload to INGEST_URL.
+        Returns:
+          'ok' - delivered or deduplicated (2xx)
+          'drop' - unrecoverable 4xx payload schema error (400/422)
+          'retry' - transient network/server/auth error; keep/spool for retry
+        """
+        try:
+            response = self.session.post(
+                INGEST_URL,
+                json=payload,
+                headers=self._build_headers(),
+                timeout=5,
+            )
+            if 200 <= response.status_code < 300:
+                return "ok"
+            if response.status_code in (400, 422):
+                logger.error(
+                    "Dropping rejected payload (HTTP %s): %s",
+                    response.status_code,
+                    response.text[:200],
+                )
+                return "drop"
+            logger.warning("Ingestion failed with HTTP %s", response.status_code)
+            return "retry"
+        except requests.RequestException as exc:
+            logger.error("Failed to send metrics: %s", exc)
+            return "retry"
+
+    def flush_spool(self, batch_limit: int = SPOOL_DRAIN_BATCH_SIZE) -> int:
+        """
+        Drain buffered samples in chronological order.
+        Returns the number of buffered samples successfully sent or dropped.
+        Stops immediately on transient connectivity failure to preserve order.
+        """
+        drained = 0
+        pending = self.buffer.peek_batch(limit=batch_limit)
+        for row_id, payload in pending:
+            outcome = self._send_payload(payload)
+            if outcome in ("ok", "drop"):
+                self.buffer.mark_sent([row_id])
+                drained += 1
+            else:
+                self.buffer.mark_failed(row_id)
+                break
+        return drained
+
+    def compute_backoff_seconds(self) -> float:
+        if self.consecutive_failures <= 0:
+            return float(COLLECT_INTERVAL)
+        backoff = min(
+            float(SPOOL_MAX_BACKOFF_SECONDS),
+            float(COLLECT_INTERVAL) * (2 ** min(self.consecutive_failures - 1, 6)),
+        )
+        return backoff
+
+    def process_once(self) -> bool:
+        """
+        Collect one sample and attempt delivery (draining any spooled backlog first).
+        Returns True if the central API is reachable and sample was delivered.
+        """
+        metrics = self.collect_metrics()
+
+        # Always drain backlog chronologically before sending the newest sample
+        if self.buffer.count() > 0:
+            self.flush_spool()
+            # If backlog still remains, spool the newest sample to preserve chronological order
+            if self.buffer.count() > 0:
+                self.buffer.enqueue(metrics)
+                self.consecutive_failures += 1
+                return False
+
+        outcome = self._send_payload(metrics)
+        if outcome == "ok":
+            self.consecutive_failures = 0
+            return True
+        if outcome == "drop":
+            return True
+
+        # Transient failure: spool locally for later replay
+        self.buffer.enqueue(metrics)
+        self.consecutive_failures += 1
+        return False
+
     def run(self):
         logger.info(f"Starting collector for node '{NODE_ID}'")
         logger.info(f"Ingest URL: {INGEST_URL}")
-        logger.info(f"Interval: {COLLECT_INTERVAL}s")
-        
+        logger.info(f"Interval: {COLLECT_INTERVAL}s | Spool: {self.spool_path}")
+
+        def _handle_signal(signum, _frame):
+            logger.info("Received signal %s, stopping collector gracefully...", signum)
+            self._shutdown = True
+
+        try:
+            signal.signal(signal.SIGINT, _handle_signal)
+            signal.signal(signal.SIGTERM, _handle_signal)
+        except ValueError:
+            # signal.signal only works in main thread
+            pass
+
         # Give initial interval to prime rates accurately
         time.sleep(1)
-        
-        while True:
+
+        while not self._shutdown:
             try:
-                metrics = self.collect_metrics()
-                response = self.session.post(INGEST_URL, json=metrics, timeout=5)
-                response.raise_for_status()
-                logger.debug("Metrics ingested successfully")
-            except requests.RequestException as e:
-                logger.error(f"Failed to send metrics: {e}")
+                ok = self.process_once()
+                if ok:
+                    logger.debug("Metrics ingested successfully")
             except Exception as e:
                 logger.error(f"Unexpected error during collection: {e}")
-                
-            time.sleep(COLLECT_INTERVAL)
+                self.consecutive_failures += 1
+
+            sleep_seconds = self.compute_backoff_seconds() if self.consecutive_failures > 0 else float(COLLECT_INTERVAL)
+            time.sleep(sleep_seconds)
 
     def close(self):
         if hasattr(self, "session") and self.session:

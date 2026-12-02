@@ -4,11 +4,11 @@ import { getNodes, getLatestMetrics, getSimulationStatus, startSimulation, stopS
 import { useApi } from '../hooks/useApi';
 import { usePolling } from '../hooks/usePolling';
 import { getDisplayName } from '../utils/displayNames';
-import { formatPercent, formatDateTime } from '../utils/formatters';
+import { formatPercent, formatDateTime, formatNumber, formatBytesPerSec } from '../utils/formatters';
 import { getNodeIdentityColor } from '../utils/theme';
 import { LoadingState, ErrorState, EmptyState } from '../components/States';
 import type { NodeOverview, MetricRecord, SimulationStatusResponse, SimulationMetricRecord } from '../types';
-import { Server, AlertTriangle, ShieldCheck, ShieldAlert, Play, Square, RefreshCw, Zap, ExternalLink } from 'lucide-react';
+import { Server, AlertTriangle, ShieldCheck, ShieldAlert, Play, Square, RefreshCw, Zap, ExternalLink, Lock, X } from 'lucide-react';
 
 const DEFAULT_SCORE_MARGIN = 0.05;
 
@@ -236,6 +236,40 @@ export default function FleetOverview() {
   const [selectedScenario, setSelectedScenario] = useState<string>('cpu_spike');
   const [selectedDuration, setSelectedDuration] = useState<number>(120);
   const [simLoading, setSimLoading] = useState<boolean>(false);
+  const [simError, setSimError] = useState<string | null>(null);
+  const [adminToken, setAdminToken] = useState<string>(() => {
+    try {
+      return window.sessionStorage.getItem('homelab_sim_admin_token') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const handleAdminTokenChange = (value: string) => {
+    setAdminToken(value);
+    try {
+      if (value) {
+        window.sessionStorage.setItem('homelab_sim_admin_token', value);
+      } else {
+        window.sessionStorage.removeItem('homelab_sim_admin_token');
+      }
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+  };
+
+  const extractApiError = (err: unknown): string => {
+    if (err && typeof err === 'object' && 'response' in err) {
+      const resp = (err as { response?: { status?: number; data?: { detail?: string } } }).response;
+      if (resp?.status === 401 || resp?.status === 403) {
+        return resp.data?.detail || 'Administrative token required or invalid (HTTP ' + resp.status + ').';
+      }
+      if (resp?.data?.detail) {
+        return resp.data.detail;
+      }
+    }
+    return err instanceof Error ? err.message : String(err);
+  };
 
   // Refresh Fleet Overview periodically
   useEffect(() => {
@@ -282,13 +316,14 @@ export default function FleetOverview() {
 
   const handleStartSimulation = async () => {
     setSimLoading(true);
+    setSimError(null);
     try {
-      const res = await startSimulation(selectedScenario, selectedDuration);
+      const res = await startSimulation(selectedScenario, selectedDuration, adminToken);
       setSimStatus(res);
       const metrics = await getSimulationMetrics();
       setSimMetrics(metrics);
     } catch (err) {
-      alert(`Simulation failed to start: ${err}`);
+      setSimError(`Simulation failed to start: ${extractApiError(err)}`);
     } finally {
       setSimLoading(false);
     }
@@ -296,12 +331,13 @@ export default function FleetOverview() {
 
   const handleStopSimulation = async () => {
     setSimLoading(true);
+    setSimError(null);
     try {
-      const res = await stopSimulation();
+      const res = await stopSimulation(adminToken);
       setSimStatus(res);
       setSimMetrics([]);
     } catch (err) {
-      alert(`Simulation failed to stop: ${err}`);
+      setSimError(`Simulation failed to stop: ${extractApiError(err)}`);
     } finally {
       setSimLoading(false);
     }
@@ -311,8 +347,13 @@ export default function FleetOverview() {
   if (error) return <ErrorState error={error} onRetry={refetch} />;
   if (!nodes || nodes.length === 0) return <EmptyState message="No nodes discovered in the fleet." />;
 
-  const onlineNodes = nodes.filter(n => n.online).length;
-  const offlineNodes = nodes.length - onlineNodes;
+  const onlineNodeList = nodes.filter(n => n.online);
+  const offlineNodeList = nodes.filter(n => !n.online);
+  const onlineNodes = onlineNodeList.length;
+  const offlineNodes = offlineNodeList.length;
+  const allNodeNames = nodes.map(n => getDisplayName(n.node_id)).join(', ');
+  const onlineNodeNames = onlineNodeList.length > 0 ? `${onlineNodeList.map(n => getDisplayName(n.node_id)).join(', ')} (heartbeat <120s)` : 'No active collectors';
+  const offlineNodeNames = offlineNodeList.length > 0 ? `${offlineNodeList.map(n => getDisplayName(n.node_id)).join(', ')} (preserved telemetry)` : 'All nodes reporting';
   const sustainedAlertNodes = nodes.filter(n => {
     const margin = n.score_margin ?? DEFAULT_SCORE_MARGIN;
     const isScoreNominal = n.latest_score !== null && n.latest_score !== undefined && n.latest_score <= margin;
@@ -356,17 +397,17 @@ export default function FleetOverview() {
         <div className="card">
           <div className="metric-label">Total Fleet Nodes</div>
           <div className="mono font-bold" style={{ fontSize: '2.25rem', lineHeight: 1.2 }}>{nodes.length}</div>
-          <div className="text-xs text-secondary mt-2">Alpha, Beta, Gamma</div>
+          <div className="text-xs text-secondary mt-2">{allNodeNames}</div>
         </div>
         <div className="card">
           <div className="metric-label">Online / Reporting</div>
           <div className="mono font-bold" style={{ fontSize: '2.25rem', lineHeight: 1.2, color: 'var(--color-success)' }}>{onlineNodes}</div>
-          <div className="text-xs text-secondary mt-2">Beta, Gamma (heartbeat &lt;120s)</div>
+          <div className="text-xs text-secondary mt-2">{onlineNodeNames}</div>
         </div>
         <div className="card">
           <div className="metric-label">Historical / Offline</div>
           <div className="mono font-bold" style={{ fontSize: '2.25rem', lineHeight: 1.2, color: offlineNodes > 0 ? 'var(--color-stale)' : 'inherit' }}>{offlineNodes}</div>
-          <div className="text-xs text-secondary mt-2">Alpha (preserved telemetry)</div>
+          <div className="text-xs text-secondary mt-2">{offlineNodeNames}</div>
         </div>
         <div className="card">
           <div className="metric-label">Sustained Alerts</div>
@@ -533,7 +574,19 @@ export default function FleetOverview() {
               </span>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3" style={{ flexWrap: 'wrap' }}>
+              <label className="flex items-center gap-1 text-xs text-muted" title="Admin token for protected simulation endpoints">
+                <Lock size={12} />
+                <input
+                  type="password"
+                  value={adminToken}
+                  onChange={e => handleAdminTokenChange(e.target.value)}
+                  placeholder="Admin token"
+                  aria-label="Simulation admin token"
+                  className="btn text-xs py-1 px-2 mono"
+                  style={{ width: '140px', backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
+                />
+              </label>
               {simStatus?.is_active ? (
                 <div className="flex items-center gap-2">
                   <span className="mono text-xs font-semibold" style={{ color: '#c084fc' }}>
@@ -549,7 +602,7 @@ export default function FleetOverview() {
                   </button>
                 </div>
               ) : (
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2" style={{ flexWrap: 'wrap' }}>
                   <select 
                     className="btn text-xs py-1 px-2 mono"
                     value={selectedScenario}
@@ -583,6 +636,29 @@ export default function FleetOverview() {
             </div>
           </div>
 
+          {simError && (
+            <div
+              role="alert"
+              className="flex justify-between items-center text-xs mb-3 p-2.5"
+              style={{
+                backgroundColor: 'var(--color-error-bg)',
+                border: '1px solid var(--color-error-border)',
+                borderRadius: '5px',
+                color: '#f87171',
+              }}
+            >
+              <span>{simError}</span>
+              <button
+                type="button"
+                aria-label="Dismiss simulation error"
+                onClick={() => setSimError(null)}
+                style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer' }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
           <div className="text-xs text-secondary mb-3">
             Controlled demo simulation exercises the per-metric baseline attribution layer and real-time dashboard updates on an isolated in-memory stream. The frozen Isolation Forest model is not evaluated on simulated streams. Real database telemetry for Alpha, Beta, and Gamma remains 100% unmutated.
           </div>
@@ -611,10 +687,10 @@ export default function FleetOverview() {
               </div>
 
               <div className="grid grid-cols-5 gap-2 text-xs mono pt-1 border-t border-border">
-                <div>CPU: <strong>{latestSimSample.cpu_pct.toFixed(1)}%</strong></div>
-                <div>Load 1: <strong>{latestSimSample.load1.toFixed(2)}</strong></div>
-                <div>Net In: <strong>{(latestSimSample.net_in_bps / (1024 * 1024)).toFixed(2)} MB/s</strong></div>
-                <div>Disk Write: <strong>{(latestSimSample.disk_write_bps / (1024 * 1024)).toFixed(2)} MB/s</strong></div>
+                <div>CPU: <strong>{formatPercent(latestSimSample.cpu_pct)}</strong></div>
+                <div>Load 1: <strong>{formatNumber(latestSimSample.load1)}</strong></div>
+                <div>Net In: <strong>{formatBytesPerSec(latestSimSample.net_in_bps)}</strong></div>
+                <div>Disk Write: <strong>{formatBytesPerSec(latestSimSample.disk_write_bps)}</strong></div>
                 <div>Samples: <strong>{simStatus.total_simulated_samples}</strong></div>
               </div>
 

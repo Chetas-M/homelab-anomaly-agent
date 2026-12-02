@@ -69,15 +69,17 @@ const getChartOptions = (title: string, data: any[], seriesKeys: string[], serie
   color: ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444']
 });
 
-const getAnomalyChartOptions = (data: any[]) => {
+const getAnomalyChartOptions = (data: any[], scoreMargin: number = 0.05) => {
   const lineData = data.map(d => [d.ts, d.score !== null && d.score !== undefined ? d.score : null]);
-  const anomaliesData = data.filter(d => d.is_anomalous === true).map(d => [d.ts, d.score]);
+  const anomaliesData = data
+    .filter(d => d.is_anomalous === true && (d.score === null || d.score === undefined || d.score > scoreMargin))
+    .map(d => [d.ts, d.score]);
   const warmupData = data.filter(d => d.score === null || d.score === undefined).map(d => [d.ts, 0]);
 
   return {
     title: {
       text: 'Model Anomaly Score & Classification Over Time',
-      subtext: 'Isolation Forest inference output: is_anomalous=true indicates anomalous, score=null indicates warmup',
+      subtext: `Isolation Forest inference output: score > +${scoreMargin.toFixed(2)} indicates anomalous, score=null indicates warmup`,
       textStyle: { color: '#f4f4f5', fontSize: 13, fontWeight: 600 },
       subtextStyle: { color: '#a1a1aa', fontSize: 11 },
       left: '12px',
@@ -94,10 +96,10 @@ const getAnomalyChartOptions = (data: any[]) => {
         const scoreVal = params[0].value[1];
         const pointData = data.find(d => d.ts === params[0].value[0]);
         let statusBadge = '<span style="color:#22c55e;font-weight:600;">NORMAL</span>';
-        if (pointData?.is_anomalous === true) {
-          statusBadge = '<span style="color:#ef4444;font-weight:700;">ANOMALY</span>';
-        } else if (pointData?.is_anomalous === null || pointData?.score === null) {
+        if (pointData?.is_anomalous === null || pointData?.score === null || pointData?.score === undefined) {
           statusBadge = '<span style="color:#eab308;font-weight:600;">WARMUP</span>';
+        } else if (pointData?.is_anomalous === true && Number(pointData.score) > scoreMargin) {
+          statusBadge = '<span style="color:#ef4444;font-weight:700;">ANOMALY</span>';
         }
 
         return `
@@ -105,7 +107,7 @@ const getAnomalyChartOptions = (data: any[]) => {
             <div style="color: #a1a1aa; border-bottom: 1px solid #3f3f46; padding-bottom: 3px; margin-bottom: 4px;">${dateStr}</div>
             <div>Classification: ${statusBadge}</div>
             <div>Score: <strong style="color: #f4f4f5;">${scoreVal !== null && scoreVal !== undefined ? Number(scoreVal).toFixed(4) : 'Warmup/None'}</strong></div>
-            ${pointData?.cpu_pct !== undefined ? `<div style="color: #a1a1aa; margin-top: 3px;">CPU: ${pointData.cpu_pct?.toFixed(1)}% | Mem: ${pointData.mem_pct?.toFixed(1)}%</div>` : ''}
+            ${pointData?.cpu_pct !== undefined && pointData?.cpu_pct !== null ? `<div style="color: #a1a1aa; margin-top: 3px;">CPU: ${pointData.cpu_pct.toFixed(1)}% | Mem: ${pointData.mem_pct !== null && pointData.mem_pct !== undefined ? pointData.mem_pct.toFixed(1) + '%' : 'N/A'}</div>` : ''}
           </div>
         `;
       }
@@ -143,9 +145,9 @@ const getAnomalyChartOptions = (data: any[]) => {
           silent: true,
           data: [
             {
-              yAxis: 0,
+              yAxis: scoreMargin,
               lineStyle: { color: '#eab308', type: 'dashed', width: 1.5 },
-              label: { formatter: 'Threshold (0.0)', position: 'end', color: '#eab308', fontSize: 10 }
+              label: { formatter: `Threshold (+${scoreMargin.toFixed(2)})`, position: 'end', color: '#eab308', fontSize: 10 }
             }
           ]
         }
@@ -230,7 +232,10 @@ export default function NodeDetail() {
     return getMetricsHistory(nodeId!, formatISO(start), formatISO(end));
   }, [nodeId, timeRange, node]);
 
-  const { data: history, loading: historyLoading, error: historyError, refetch: refetchHistory } = useApi(fetchHistory, [fetchHistory]);
+  const { data: history, loading: historyLoading, error: historyError, refetch: refetchHistory } = useApi(
+    fetchHistory,
+    [nodeId, timeRange.label, node?.online, node?.last_seen]
+  );
 
   // Periodic chart history update for online nodes without page reload
   useEffect(() => {
@@ -549,7 +554,7 @@ export default function NodeDetail() {
           <div className="mono font-bold" style={{ fontSize: '1.5rem', lineHeight: 1.2, color: 'var(--text-primary)' }}>
             {scoreVal !== null && scoreVal !== undefined ? scoreVal.toFixed(4) : 'Warmup'}
           </div>
-          <div className="text-xs text-muted mt-2">Threshold: 0.0000 (contam=0.01)</div>
+          <div className="text-xs text-muted mt-2">Threshold: +{margin.toFixed(2)} (with margin)</div>
         </div>
 
         <MetricCard title="CPU" value={formatPercent(latest?.cpu_pct)} subValue="Utilization" />
@@ -672,13 +677,13 @@ export default function NodeDetail() {
           {/* Dedicated Model Score & Anomaly Timeline Chart */}
           <div className="card" style={{ height: '340px', padding: '10px' }}>
             <ReactECharts 
-              option={getAnomalyChartOptions(chartData)} 
+              option={getAnomalyChartOptions(chartData, margin)} 
               style={{ height: '100%', width: '100%' }} 
               notMerge={true}
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
+          <div className="grid grid-cols-2 gap-4">
             <div className="card" style={{ height: '280px', padding: '10px' }}>
               <ReactECharts 
                 option={getChartOptions('CPU & Memory Utilization', chartData, ['cpu_pct', 'mem_pct'], ['CPU %', 'Memory %'], '{value}%')} 

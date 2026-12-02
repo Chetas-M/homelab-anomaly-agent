@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily PostgreSQL Backup Timer for Home Lab Intelligence
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

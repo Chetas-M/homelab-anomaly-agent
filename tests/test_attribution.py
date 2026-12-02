@@ -75,16 +75,21 @@ def test_compute_metric_attributions_elevated():
     
     assert attr_map["load1"]["status"] == "ELEVATED"
 
-def test_get_node_attributions_endpoint():
+def test_get_node_attributions_endpoint(monkeypatch):
     # Test with existing test node
-    # First post a metric
+    monkeypatch.setenv("INGEST_API_TOKEN", "test-attr-token")
     ts = datetime.now(timezone.utc).isoformat()
-    client.post("/ingest", json={
-        "node_id": "test-attr-node",
-        "ts": ts,
-        "cpu_pct": 1.2,
-        "mem_pct": 15.0
-    })
+    ingest_resp = client.post(
+        "/ingest",
+        json={
+            "node_id": "test-attr-node",
+            "ts": ts,
+            "cpu_pct": 1.2,
+            "mem_pct": 15.0
+        },
+        headers={"X-Node-Token": "test-attr-token"},
+    )
+    assert ingest_resp.status_code == 201
     
     resp = client.get("/api/nodes/test-attr-node/attributions")
     assert resp.status_code == 200

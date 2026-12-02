@@ -1,12 +1,13 @@
 [Unit]
 Description=Home Lab Anomaly Collector
-After=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
-User=root
-WorkingDirectory=/opt/homelab-anomaly-agent
-EnvironmentFile=/opt/homelab-anomaly-agent/deploy/homelab-collector.env
-ExecStart=/opt/homelab-anomaly-agent/.venv/bin/python -m collector.agent
+User=chetas
+WorkingDirectory=/home/chetas/homelab-anomaly-agent
+EnvironmentFile=/home/chetas/homelab-anomaly-agent/deploy/homelab-collector.env
+ExecStart=/home/chetas/homelab-anomaly-agent/.venv/bin/python -m collector.agent
 Restart=always
 RestartSec=10
 

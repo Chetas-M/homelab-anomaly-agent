@@ -1,9 +1,9 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from datetime import datetime
 from typing import Optional
 
 class MetricPayload(BaseModel):
-    node_id: str
+    node_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
     ts: datetime
     
     cpu_pct: Optional[float] = None
@@ -26,7 +26,7 @@ class MetricPayload(BaseModel):
     gpu_util_pct: Optional[float] = None
     gpu_vram_pct: Optional[float] = None
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, allow_inf_nan=False)
 
 class LastSeenResponse(BaseModel):
     node_id: str

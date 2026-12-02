@@ -1,11 +1,11 @@
 import { format, parseISO } from 'date-fns';
 
 export const formatBytesPerSec = (bytes: number | null | undefined): string => {
-  if (bytes === null || bytes === undefined) return 'N/A';
-  if (bytes === 0) return '0 B/s';
+  if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return 'N/A';
+  if (bytes <= 0) return '0 B/s';
   const k = 1024;
   const sizes = ['B/s', 'KB/s', 'MB/s', 'GB/s', 'TB/s'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  const i = Math.max(0, Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k))));
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
 };
 

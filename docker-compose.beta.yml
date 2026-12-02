@@ -1,0 +1,11 @@
+# Beta production overlay binding Tailscale mesh IP alongside localhost loopback.
+# Usage on Beta:
+#   docker compose -f docker-compose.yml -f docker-compose.beta.yml up -d --build
+services:
+  anomaly-api:
+    ports:
+      - "${TAILSCALE_IP:?TAILSCALE_IP must be set for Beta mesh binding}:8002:8001"
+
+  anomaly-cockpit:
+    ports:
+      - "${TAILSCALE_IP:?TAILSCALE_IP must be set for Beta mesh binding}:8085:80"

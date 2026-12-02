@@ -2,6 +2,8 @@
 fastapi==0.110.0
 uvicorn[standard]==0.29.0
 SQLAlchemy==2.0.29
+alembic==1.18.4
+psycopg2-binary==2.9.9
 python-dotenv==1.0.1
 pydantic==2.6.4
 

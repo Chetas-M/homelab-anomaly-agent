@@ -110,51 +110,73 @@ Operates as a continuous daemon inside Docker (`anomaly-worker`):
 
 ---
 
-## 5. API Endpoints
+## 5. API Endpoints & Authentication
 
-The FastAPI backend runs on port `8001` (mapped to `8002` externally on Beta):
-* `GET /health`: Basic health check.
-* `POST /ingest`: Ingests JSON telemetry payloads from edge nodes.
+The FastAPI backend runs on port `8001` (bound to `127.0.0.1:8002` and Tailscale `100.126.2.116:8002` on Beta):
+* `GET /health`: Verifies API process and PostgreSQL database connectivity (`SELECT 1`).
+* `POST /ingest`: Ingests JSON telemetry payloads from edge nodes. Protected by `X-Node-Token` (`INGEST_NODE_TOKENS` or `INGEST_API_TOKEN`) and deduplicated idempotently on `(node_id, ts)`.
 * `GET /last_seen/{node_id}`: Reports last seen timestamp and heartbeat health (>120s considered stale).
-* `GET /api/nodes`: Lists registered nodes and hardware capability flags.
-* `GET /api/nodes/{node_id}/latest`: Retrieves the most recent telemetry record.
-* `GET /api/nodes/{node_id}/metrics`: Returns timeseries windows (`start`, `end`, `limit`).
-* `GET /api/nodes/{node_id}/quality`: Audits sampling consistency and missingness over `window_hours`.
+* `GET /api/nodes`: Lists registered nodes, hardware capability flags, and sustained alert state.
+* `GET /api/nodes/{node_id}/latest`: Retrieves the most recent telemetry record and score.
+* `GET /api/nodes/{node_id}/metrics`: Returns timeseries windows (`start`, `end`, `limit` bounded 1–10000).
+* `GET /api/nodes/{node_id}/quality`: Audits sampling consistency and missingness via SQL aggregation over `window_hours` (1–168).
+* `GET /api/nodes/{node_id}/attributions`: Computes robust MAD Z-score metric attributions.
+* `GET /api/nodes/{node_id}/shadow/summary`: SQL-aggregated shadow canary concordance and score distributions.
+* `POST /api/simulation/start` / `POST /api/simulation/stop`: Protected by `X-Admin-Token` (`SIMULATION_ADMIN_TOKEN`).
 
 ---
 
 ## 6. Frontend Observability Dashboard
 
-A single-page application built with React, Vite, and Apache ECharts located in `frontend/`:
+A single-page application built with React 19, TypeScript, Vite 8, and Apache ECharts located in `frontend/`:
 ```bash
 cd frontend
 npm install
-npm run dev     # Starts local development server
+npm run dev     # Starts local development server (proxies /api to Beta or VITE_API_BASE_URL)
+npm run lint    # Runs oxlint
 npm run build   # Compiles production assets into dist/
 ```
-Configure `frontend/.env` with `VITE_API_BASE_URL=http://<beta-ip>:8002` to connect to the ingestion API.
+In production, `anomaly-cockpit` (`frontend/Dockerfile` + `frontend/nginx.conf`) builds with `VITE_API_BASE_URL=""` and proxies `/api/` and `/health` over `anomaly-net` to `anomaly-api:8001`.
 
 ---
 
 ## 7. Deployment & Operations
 
 ### Docker Compose (Beta Server)
-Deploy the full stack on the Beta node:
+Deploy the hardened stack on Beta using the Tailscale overlay:
 ```bash
-# Ensure .env defines POSTGRES_PASSWORD
-docker compose up -d --build
+# Ensure .env defines POSTGRES_PASSWORD, TAILSCALE_IP, INGEST_NODE_TOKENS, SIMULATION_ADMIN_TOKEN
+docker compose -f docker-compose.yml -f docker-compose.beta.yml up -d --build
 ```
-This launches:
-1. `anomaly-postgres`: PostgreSQL 16 database (isolated within `anomaly-net`).
-2. `anomaly-api`: Telemetry ingestion engine on `0.0.0.0:8002`.
-3. `anomaly-worker`: Live inference worker scoring metrics continuously.
+This launches (with memory/CPU limits, healthchecks, and no exposed port 5432):
+1. `anomaly-postgres`: PostgreSQL 16 database (512MB RAM cap, internal `anomaly-net` only).
+2. `anomaly-api`: FastAPI ingestion & query engine (512MB RAM cap, bound to loopback + Tailscale `8002`).
+3. `anomaly-worker`: Live & shadow inference worker (768MB RAM cap).
+4. `anomaly-cockpit`: Nginx SPA + `/api/` reverse proxy (128MB RAM cap, bound to loopback + Tailscale `8085`).
 
-### Edge Collectors (Alpha & Gamma)
-Edge collectors run the Python agent:
+### Database Migrations (Alembic)
+* **Existing production database on Beta:** Stamp baseline without altering data:
+  ```bash
+  docker compose exec anomaly-api alembic stamp 20261202_0001
+  ```
+* **Fresh database:** Apply migrations:
+  ```bash
+  docker compose exec anomaly-api alembic upgrade head
+  ```
+
+### Automated PostgreSQL Backups & Restore Verification
+Backup scripts and systemd units live in `deploy/scripts/` and `deploy/monitoring/`:
 ```bash
-# Linux (Gamma systemd) or Windows (Alpha Task Scheduler)
-export NODE_ID=gamma-srv
-export INGEST_URL=http://<beta-ip>:8002/ingest
+sudo bash deploy/scripts/backup_postgres.sh                # Create gzipped pg_dump + SHA-256 + prune retention
+sudo bash deploy/scripts/backup_postgres.sh --test-restore # Verify latest backup restores cleanly into temp DB
+```
+
+### Edge Collectors (Alpha, Beta & Gamma)
+Edge collectors run `collector.agent` with durable SQLite disk spooling (`collector/buffer.py`) and bounded exponential backoff:
+```bash
+export NODE_ID=gamma
+export INGEST_URL=http://100.126.2.116:8002/ingest
+export INGEST_TOKEN=<node-ingest-token>
 export COLLECT_INTERVAL=30
 python -m collector.agent
 ```
@@ -162,6 +184,6 @@ python -m collector.agent
 ### Local Testing & Validation
 Run the full test suite with `uv`:
 ```bash
-uv run pytest tests/ -v
+uv run pytest -v
 ```
-All 39 unit and integration tests across API, collector, feature extraction, model loading, and live inference will execute.
+All 105 unit and integration tests across EDA, API, authentication, idempotency, SQL aggregation, collector spooling, migrations, feature extraction, model artifacts, and live/shadow inference execute cleanly.

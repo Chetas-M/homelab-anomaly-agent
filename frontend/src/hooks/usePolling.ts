@@ -10,7 +10,7 @@ export function usePolling<T>(
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState<boolean>(startImmediately);
   const [error, setError] = useState<Error | null>(null);
-  
+
   const fetchFnRef = useRef(fetchFn);
   useEffect(() => {
     fetchFnRef.current = fetchFn;
@@ -27,10 +27,9 @@ export function usePolling<T>(
 
   const execute = useCallback(async () => {
     if (!mountedRef.current || isFetchingRef.current) return;
-    
+
     isFetchingRef.current = true;
     try {
-      // Don't set loading true for background polls to avoid UI flicker
       if (dataRef.current === null) {
         setLoading(true);
       }
@@ -39,10 +38,9 @@ export function usePolling<T>(
         setData(result);
         setError(null);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (mountedRef.current) {
-        setError(err);
-        // Note: Retain previous valid data on temporary fetch errors
+        setError(err instanceof Error ? err : new Error(String(err)));
       }
     } finally {
       isFetchingRef.current = false;
@@ -54,17 +52,23 @@ export function usePolling<T>(
 
   useEffect(() => {
     mountedRef.current = true;
-    
+
+    let initialTimer: number | null = null;
     if (startImmediately) {
-      execute();
+      initialTimer = window.setTimeout(() => {
+        void execute();
+      }, 0);
     }
 
     timerRef.current = window.setInterval(() => {
-      execute();
+      void execute();
     }, intervalMs);
 
     return () => {
       mountedRef.current = false;
+      if (initialTimer !== null) {
+        window.clearTimeout(initialTimer);
+      }
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
       }

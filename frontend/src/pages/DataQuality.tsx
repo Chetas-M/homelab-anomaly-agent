@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { ChevronLeft, Info } from 'lucide-react';
 import { getDataQuality } from '../services/api';
@@ -5,11 +6,23 @@ import { useApi } from '../hooks/useApi';
 import { getDisplayName } from '../utils/displayNames';
 import { LoadingState, ErrorState, EmptyState } from '../components/States';
 
+const WINDOW_OPTIONS = [
+  { label: '1H', hours: 1 },
+  { label: '6H', hours: 6 },
+  { label: '24H', hours: 24 },
+  { label: '72H', hours: 72 },
+  { label: '7D', hours: 168 },
+];
+
 export default function DataQuality() {
   const { nodeId } = useParams<{ nodeId: string }>();
-  const { data: quality, loading, error, refetch } = useApi(() => getDataQuality(nodeId!), [nodeId]);
+  const [windowHours, setWindowHours] = useState<number>(24);
+  const { data: quality, loading, error, refetch } = useApi(
+    () => getDataQuality(nodeId!, windowHours),
+    [nodeId, windowHours]
+  );
 
-  if (loading) return <LoadingState message="Analyzing data quality..." />;
+  if (loading && !quality) return <LoadingState message="Analyzing data quality..." />;
   if (error) return <ErrorState error={error} onRetry={refetch} />;
   if (!quality) return <EmptyState message="No data quality report available." />;
 
@@ -17,12 +30,22 @@ export default function DataQuality() {
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-4">
+      <div className="flex justify-between items-center mb-4" style={{ flexWrap: 'wrap', gap: '0.75rem' }}>
         <Link to={`/node/${nodeId}`} className="btn" style={{ background: 'transparent' }}>
           <ChevronLeft size={16} /> Back to Node Details
         </Link>
-        <div className="text-xs text-muted mono">
-          Audited Window: Last {quality.window_hours} hours
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-muted mono">Window:</span>
+          {WINDOW_OPTIONS.map(opt => (
+            <button
+              key={opt.hours}
+              type="button"
+              className={`btn text-xs py-1 px-2.5 ${windowHours === opt.hours ? 'active' : ''}`}
+              onClick={() => setWindowHours(opt.hours)}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -40,7 +63,7 @@ export default function DataQuality() {
             )}
           </div>
           <div className="text-xs text-muted">
-            Continuous telemetry ingestion integrity audit for node <strong className="text-secondary mono">{quality.node_id}</strong>
+            Continuous telemetry ingestion integrity audit for node <strong className="text-secondary mono">{quality.node_id}</strong> (last {quality.window_hours}h)
           </div>
         </div>
       </div>
